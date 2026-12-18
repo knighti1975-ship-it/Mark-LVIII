@@ -957,6 +957,51 @@ def test_voices_follow_the_language():
           not _accepts_language(SystemTTS({})))
 
 
+def test_claude_is_a_preset_not_a_typing_exercise():
+    section("Anthropic (Claude)")
+    from providers import llm_openai as m
+
+    entry = next((c for c in m.CATALOG if c["id"] == "anthropic"), None)
+    check("Claude is in the list of providers", entry is not None)
+    if not entry:
+        return
+    check("it points at Anthropic's compatibility layer",
+          entry["values"]["base_url"] == "https://api.anthropic.com/v1",
+          entry["values"].get("base_url", ""))
+    check("it is marked as cloud, so the key box is shown",
+          entry["local"] is False)
+    check("'Something else' is still the last entry",
+          m.CATALOG[-1]["id"] == "custom", m.CATALOG[-1]["id"])
+
+
+def test_the_key_goes_to_anthropic_and_nowhere_else():
+    """REFRESH asks {base}/models, which on Anthropic is its own endpoint and
+    answers 'x-api-key header is required' to a Bearer. Sending that header
+    everywhere would hand the key to every other provider as well."""
+    from providers import llm_openai as m
+
+    check("the host test accepts Anthropic", m._is_anthropic("https://api.anthropic.com/v1"))
+    for bad in ("https://api.openai.com/v1", "http://127.0.0.1:11434/v1",
+                "https://evil.com/api.anthropic.com/v1",
+                "https://api.anthropic.com.evil.com/v1"):
+        check(f"the key is withheld from {bad}", not m._is_anthropic(bad))
+
+
+def test_the_two_things_that_would_400_on_claude():
+    """Anthropic rejects a forced tool_choice on its current models, and a
+    temperature below 1 on everything from 4.7 on. Both are why the preset
+    needs no special case in the request body."""
+    from providers import llm_openai as m
+    import inspect
+
+    src = inspect.getsource(m.OpenAICompatible._body) if hasattr(m, "OpenAICompatible") \
+        else inspect.getsource(m)
+    check("tool_choice is only ever 'auto'",
+          '"tool_choice"] = "auto"' in src or "'tool_choice'] = 'auto'" in src)
+    check("temperature is sent only when asked for",
+          "if temperature is not None" in src)
+
+
 def test_panel_settings_survive():
     """The settings panel: does what you choose come back?
 
@@ -1096,6 +1141,9 @@ async def main() -> int:
     test_voice_folder_is_writable()
     test_a_chosen_voice_downloads_itself()
     test_panel_settings_survive()
+    test_claude_is_a_preset_not_a_typing_exercise()
+    test_the_key_goes_to_anthropic_and_nowhere_else()
+    test_the_two_things_that_would_400_on_claude()
 
     print(f"\n{'=' * 56}")
     print(f"{_ok} passed, {_fail} failed")

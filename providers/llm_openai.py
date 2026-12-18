@@ -30,6 +30,7 @@ WHAT IS DELIBERATELY NOT HERE
 from __future__ import annotations
 
 import json
+from urllib.parse import urlparse
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
 
@@ -60,6 +61,7 @@ PRESETS: dict[str, str] = {
     "Together":             "https://api.together.xyz/v1",
     "Cerebras":             "https://api.cerebras.ai/v1",
     "MiniMax":              "https://api.minimax.io/v1",
+    "Anthropic (Claude)":   "https://api.anthropic.com/v1",
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -151,10 +153,34 @@ CATALOG = (
     {"id": "cerebras",   "label": "Cerebras",
      "note": "cloud · needs a key", "local": False,
      "values": {"base_url": PRESETS["Cerebras"], **_CLOUD}},
+    # Anthropic serves /v1/chat/completions as a compatibility layer beside its
+    # own API, so Claude needs no separate provider here. Two of its rules are
+    # already met by _body() above and are why this works unchanged: it rejects
+    # a forced tool_choice, and we only ever send "auto"; and on its current
+    # models it rejects a temperature below 1, which we omit unless asked for.
+    # Anthropic calls this layer a way to test and compare models rather than a
+    # long-term path, and it does no prompt caching, so a long conversation
+    # costs more here than against its own API.
+    {"id": "anthropic",  "label": "Anthropic (Claude)",
+     "note": "cloud · needs a key", "local": False,
+     "values": {"base_url": PRESETS["Anthropic (Claude)"], **_CLOUD,
+                "model": "claude-opus-5-5"}},
     {"id": "custom",     "label": "Something else",
      "note": "type the address yourself", "local": None,
      "values": {}},
 )
+
+
+def _is_anthropic(base: str) -> bool:
+    """Whether this address is Anthropic's own API, host-matched rather than
+    by substring, so a proxy that merely has the word in its path is not
+    handed a header it did not ask for."""
+    try:
+        host = urlparse(base if "://" in base else "https://" + base).hostname or ""
+    except Exception:
+        return False
+    host = host.lower()
+    return host == "api.anthropic.com" or host.endswith(".api.anthropic.com")
 
 
 def _normalise(url: str) -> str:
@@ -398,6 +424,14 @@ class OpenAICompatLLM:
         h = {"Content-Type": "application/json"}
         if self.key:
             h["Authorization"] = f"Bearer {self.key}"
+            # Anthropic's compatibility layer reads Authorization on
+            # /chat/completions, but /models is its own endpoint and wants the
+            # key in x-api-key: without this, REFRESH comes back "x-api-key
+            # header is required" and the model list stays empty, which reads
+            # as a bad key. Sent only to that host, since it means nothing
+            # anywhere else.
+            if _is_anthropic(self.base):
+                h["x-api-key"] = self.key
         return h
 
     def _body(self, messages: list[dict], tools: list[dict] | None,
